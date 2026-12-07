@@ -1,8 +1,8 @@
 import * as E from './engines.js';
 
 const $ = (s, el = document) => el.querySelector(s);
-const OUTS = { raster: ['jpg', 'png', 'webp'], svg: ['svg', 'png', 'jpg', 'webp'], gif: ['gif', 'webm'], video: ['webm', 'gif'] };
-const LABEL = { jpg: 'JPG', png: 'PNG', webp: 'WebP', gif: 'GIF', svg: 'SVG', webm: 'WebM' };
+const OUTS = { raster: ['jpg', 'png', 'webp'], svg: ['svg', 'png', 'jpg', 'webp'], gif: ['gif', 'webm'], video: ['webm', 'gif'], pdf: ['pdf'] };
+const LABEL = { jpg: 'JPG', png: 'PNG', webp: 'WebP', gif: 'GIF', svg: 'SVG', webm: 'WebM', pdf: 'PDF' };
 const MAX_JOBS = 3;
 const THUMB = 176; // px, 2× the largest thumb box
 
@@ -22,12 +22,13 @@ function kindOf(f) {
   const t = f.type, n = f.name.toLowerCase();
   if (t === 'image/gif' || n.endsWith('.gif')) return 'gif';
   if (t === 'image/svg+xml' || n.endsWith('.svg')) return 'svg';
+  if (t === 'application/pdf' || n.endsWith('.pdf')) return 'pdf';
   if (t.startsWith('video/') || n.endsWith('.webm')) return 'video';
   if (/^image\/(jpeg|png|webp)$/.test(t) || /\.(jpe?g|png|webp)$/.test(n)) return 'raster';
   return null;
 }
 function nativeOf(f, kind) {
-  if (kind !== 'raster') return { svg: 'svg', gif: 'gif', video: 'webm' }[kind];
+  if (kind !== 'raster') return { svg: 'svg', gif: 'gif', video: 'webm', pdf: 'pdf' }[kind];
   const n = f.name.toLowerCase();
   return f.type === 'image/png' || n.endsWith('.png') ? 'png' : f.type === 'image/webp' || n.endsWith('.webp') ? 'webp' : 'jpg';
 }
@@ -159,6 +160,7 @@ function media(url, kindOrExt, cls = '', opts = '') {
 async function makeThumb(it) {
   const box = $('.thumb', it.el);
   if (it.kind === 'video') { box.innerHTML = media(`${it.url}#t=0.1`, 'video', '', 'preload="metadata"'); return; }
+  if (it.kind === 'pdf') { box.innerHTML = `<span class="doc">${ic('file')}<b>PDF</b></span>`; return; } // page 1 replaces this after compressing
   if (it.kind !== 'raster') { box.innerHTML = `<img src="${it.url}" alt="" decoding="async" loading="lazy">`; return; }
   try {
     const bmp = await createImageBitmap(it.file);
@@ -170,6 +172,13 @@ async function makeThumb(it) {
     it.thumbUrl = URL.createObjectURL(blob);
     box.innerHTML = `<img src="${it.thumbUrl}" alt="" decoding="async">`;
   } catch { box.innerHTML = `<img src="${it.url}" alt="" decoding="async" loading="lazy">`; }
+}
+
+async function pdfThumb(it) {
+  try {
+    it.thumbUrl = URL.createObjectURL(await E.pdfPage(it.file, 24, status));
+    $('.thumb', it.el).innerHTML = `<img src="${it.thumbUrl}" alt="" decoding="async">`;
+  } catch { /* keep the PDF icon */ }
 }
 
 function makeCard(it) {
@@ -302,6 +311,7 @@ async function process(it) {
     let r;
     if (it.kind === 'raster') r = await E.raster(f, out, s);
     else if (it.kind === 'svg') r = out === 'svg' ? await E.svg(f, s) : await E.raster(await E.svgToPng(f), out, s);
+    else if (it.kind === 'pdf') r = await E.pdf(f, s, status);
     else if (it.kind === 'gif') r = out === 'gif' ? await E.gif(f, s) : await E.toWebm(f, s, true, status);
     else r = out === 'gif' ? await E.videoToGif(f, s, status) : await E.toWebm(f, s, false, status);
     if (ver !== it.ver) return;
@@ -312,6 +322,7 @@ async function process(it) {
     r.url = URL.createObjectURL(r.blob);
     it.result = r;
     it.state = 'done';
+    if (it.kind === 'pdf' && !it.thumbUrl) pdfThumb(it);
     if (it.announce) announce(`${it.file.name}: ${fmtBytes(r.blob.size)}, ${pctText(f.size, r.blob.size)}${r.missed ? ', target not reached' : ''}`);
   } catch (e) {
     if (ver !== it.ver) return;
@@ -386,9 +397,22 @@ function openCompare(it) {
   stage.className = 'stage checker ' + (video ? 'side' : 'slide');
   stage.innerHTML = video
     ? `<figure>${media(it.url, it.kind, '', 'controls loop autoplay')}<figcaption>Original</figcaption></figure><figure>${media(r.url, ext, '', 'controls loop autoplay')}<figcaption>Compressed</figcaption></figure>`
-    : `<div class="pair">${media(it.url, 'img', 'before')}${media(r.url, 'img', 'after')}<div class="handle"></div>
+    : `<div class="pair">${media(it.kind === 'pdf' ? '' : it.url, 'img', 'before')}${media(it.kind === 'pdf' ? '' : r.url, 'img', 'after')}<div class="handle"></div>
        <span class="ptag l">Original</span><span class="ptag r">Compressed</span></div>
        <input type="range" class="split" min="0" max="100" value="50" aria-label="Before and after split">`;
+  if (it.kind === 'pdf') {
+    const pair = $('.pair', stage);
+    pair.hidden = true;
+    stage.insertAdjacentHTML('afterbegin', '<p class="rendering">Rendering page 1…</p>');
+    Promise.all([E.pdfPage(it.file, 110, status), E.pdfPage(r.blob, 110, status)]).then(([a, b]) => {
+      if (!dlg.open || !pair.isConnected) return;
+      const [ua, ub] = [URL.createObjectURL(a), URL.createObjectURL(b)];
+      $('.before', pair).src = ua; $('.after', pair).src = ub;
+      dlg.addEventListener('close', () => { URL.revokeObjectURL(ua); URL.revokeObjectURL(ub); }, { once: true });
+      $('.rendering', stage).textContent = 'Page 1';
+      pair.hidden = false;
+    }).catch(e => { $('.rendering', stage).textContent = e.message; });
+  }
   if (!video) {
     const pair = $('.pair', stage), split = $('.split', stage);
     const set = v => { pair.style.setProperty('--x', v + '%'); split.value = v; };

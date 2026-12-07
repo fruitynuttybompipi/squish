@@ -5,7 +5,7 @@ import { searchTarget } from './search.js';
 const abs = p => new URL(p, import.meta.url).href;
 const MB = 1024 * 1024;
 // shortcut: fixed caps for wasm memory (ffmpeg.wasm tops out ~2 GB), raise if real files need it.
-export const LIMIT = { video: 300 * MB, gif: 150 * MB };
+export const LIMIT = { video: 300 * MB, gif: 150 * MB, pdf: 200 * MB };
 function guard(blob, max, what) {
   if (blob.size > max) throw new Error(`Too big for in-browser ${what} (max ${max / MB} MB). Try a shorter or smaller file.`);
 }
@@ -54,7 +54,7 @@ export async function raster(blob, out, s) {
   return { blob: new Blob([res.buf], { type: MIME[out] }), q: res.q, missed: !lossless && res.missed, dims: `${res.w}×${res.h}`, note: lossless ? 'lossless' : undefined };
 }
 
-export const MIME = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', svg: 'image/svg+xml', webm: 'video/webm' };
+export const MIME = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', svg: 'image/svg+xml', webm: 'video/webm', pdf: 'application/pdf' };
 
 /* ---------- SVG ---------- */
 const precisionOf = q => Math.round(q / 25); // 0..4 decimal places
@@ -203,4 +203,54 @@ export async function videoToGif(blob, s, status) {
   });
   const r = await gif(raw, s);
   return { ...r, note: `15 fps · ${r.note}` };
+}
+
+/* ---------- PDF (Ghostscript in its own worker, one job at a time) ---------- */
+let pdfW, pdfLoaded = false;
+const pdfPending = new Map();
+let pdfLock = Promise.resolve();
+
+function pdfRun(buf, extra, status) {
+  const p = pdfLock.then(() => new Promise((resolve, reject) => {
+    if (!pdfW) {
+      pdfW = new Worker(abs('./pdf-worker.js'), { type: 'module' });
+      pdfW.onmessage = ({ data }) => { const cb = pdfPending.get(data.id); pdfPending.delete(data.id); cb?.(data); };
+      pdfW.onerror = e => { for (const cb of pdfPending.values()) cb({ error: e.message || 'PDF engine crashed' }); pdfPending.clear(); pdfW.terminate(); pdfW = null; };
+    }
+    if (!pdfLoaded) status('Loading PDF engine (15 MB, first time only)…');
+    const id = ++jobId;
+    pdfPending.set(id, data => {
+      if (!pdfLoaded) { pdfLoaded = true; status(''); }
+      data.error ? reject(new Error(data.error)) : resolve(data);
+    });
+    pdfW.postMessage({ id, buf: buf.slice(0), ...extra });
+  }));
+  pdfLock = p.catch(() => {});
+  return p.catch(e => {
+    console.error(e);
+    throw /memory|RangeError|OOM|abort/i.test(e.message) ? friendly(e)
+      : new Error("Couldn't process this PDF. It may be password-protected or damaged.");
+  });
+}
+
+export async function pdf(blob, s, status) {
+  guard(blob, LIMIT.pdf, 'PDF compression');
+  const buf = await blob.arrayBuffer();
+  const enc = async q => new Blob([(await pdfRun(buf, { q }, status)).buf], { type: MIME.pdf });
+  let q = s.quality, out;
+  if (s.mode === 'target') {
+    const r = await searchTarget(enc, s.targetKB * 1024);
+    q = r.q;
+    out = { blob: r.buf, missed: r.missed };
+  } else out = { blob: await enc(q) };
+  return { ...out, q, note: pdfNote(q) };
+}
+
+// Mirrors presetOf/dpiOf in pdf-worker.js.
+const pdfNote = q => `${q < 34 ? 'screen' : q < 67 ? 'ebook' : 'printer'} preset · images ${Math.round(50 + q * 2.5)} dpi`;
+
+// Page 1 as PNG at `dpi`, for thumbnails and compare.
+export async function pdfPage(blob, dpi, status) {
+  const { buf } = await pdfRun(await blob.arrayBuffer(), { render: dpi }, status);
+  return new Blob([buf], { type: 'image/png' });
 }

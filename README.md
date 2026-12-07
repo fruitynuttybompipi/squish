@@ -6,6 +6,7 @@ Batch image / GIF / video compressor that runs fully in the browser. Nothing is 
 - **GIF** – gifsicle `--lossy` + colour reduction (like ezgif optimize)
 - **SVG** – SVGO (quality slider = decimal precision)
 - **WebM** – ffmpeg.wasm, VP8 (31 MB engine, loaded only when a video is added)
+- **PDF** – Ghostscript (15 MB engine, loaded only when a PDF is added)
 
 Resolution never changes. Each file can use the global settings or its own (Tune).
 "Target size" searches for the highest quality that fits under the size you set.
@@ -28,3 +29,6 @@ and `jsquash/oxipng/optimise.js`, so it runs without a bundler.
 `imagequant` is GPL-3.0, so this repo should stay public/open source.
 
 Fonts (Bricolage Grotesque, JetBrains Mono) are self-hosted in `fonts/` under the SIL Open Font License.
+
+PDF uses Ghostscript (`vendor/ghostscript`, from `@okathira/ghostpdl-wasm`, AGPL-3.0): images are re-sampled
+to 50–300 dpi depending on quality; page size and text stay as they are.

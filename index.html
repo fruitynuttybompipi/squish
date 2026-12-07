@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>Squish — compress images, GIFs & video in your browser</title>
-<meta name="description" content="Compress JPG, PNG, WebP, GIF, SVG and WebM in batch without changing resolution. Runs fully in your browser.">
+<title>Squish — compress images, GIFs, video & PDF in your browser</title>
+<meta name="description" content="Compress JPG, PNG, WebP, GIF, SVG, WebM and PDF in batch without changing resolution. Runs fully in your browser.">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='3' y='9' width='26' height='14' rx='7' fill='%23FF5B2E'/></svg>">
 <link rel="preload" href="fonts/bricolage-grotesque-latin-opsz-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
@@ -28,13 +28,14 @@
     <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
     <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></symbol>
     <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V3M6.5 8.5 12 3l5.5 5.5M4 15v3.5A2.5 2.5 0 0 0 6.5 21h11a2.5 2.5 0 0 0 2.5-2.5V15"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></symbol>
     <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4.5" y="10.5" width="15" height="10.5" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></symbol>
   </defs>
 </svg>
 
 <header class="top">
   <h1 class="logo"><span class="blob" aria-hidden="true"></span>squish</h1>
-  <p class="tag">Make JPG, PNG, WebP, GIF, SVG &amp; WebM smaller in batch. Resolution stays the same.
+  <p class="tag">Make JPG, PNG, WebP, GIF, SVG, WebM &amp; PDF smaller in batch. Resolution stays the same.
     <span class="private"><svg class="i" aria-hidden="true"><use href="#i-lock"/></svg>Your files never leave this device.</span></p>
 </header>
 
@@ -43,9 +44,9 @@
     <div class="drop-art" aria-hidden="true"><i></i><i></i><i></i></div>
     <p class="drop-h">Drop files here</p>
     <p class="drop-s"><svg class="i" aria-hidden="true"><use href="#i-upload"/></svg>or click to choose · paste works too</p>
-    <p class="drop-f">JPG · PNG · WebP · GIF · SVG · WebM</p>
+    <p class="drop-f">JPG · PNG · WebP · GIF · SVG · WebM · PDF</p>
   </section>
-  <input id="picker" type="file" multiple hidden accept=".jpg,.jpeg,.png,.webp,.gif,.svg,.webm,image/jpeg,image/png,image/webp,image/gif,image/svg+xml,video/webm">
+  <input id="picker" type="file" multiple hidden accept=".jpg,.jpeg,.png,.webp,.gif,.svg,.webm,.pdf,image/jpeg,image/png,image/webp,image/gif,image/svg+xml,video/webm,application/pdf">
 
   <section class="panel" aria-labelledby="all-h">
     <div class="panel-head">
@@ -67,7 +68,7 @@
   <div id="list" class="list"></div>
 </main>
 
-<footer class="foot">Built with MozJPEG, libwebp, libimagequant, oxipng, gifsicle, SVGO &amp; ffmpeg.wasm. No uploads, no storage.</footer>
+<footer class="foot">Built with MozJPEG, libwebp, libimagequant, oxipng, gifsicle, SVGO, ffmpeg.wasm &amp; Ghostscript. No uploads, no storage.</footer>
 
 <div id="toast" class="toast" role="status" hidden><span></span><button type="button" class="toast-act" hidden><svg class="i" aria-hidden="true"><use href="#i-undo"/></svg><b></b></button></div>
 <p id="sr" class="sr" aria-live="polite"></p>
