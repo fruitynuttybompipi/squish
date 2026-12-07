@@ -1,16 +1,18 @@
 import * as E from './engines.js';
-import { zipSync } from './vendor/fflate.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const OUTS = { raster: ['jpg', 'png', 'webp'], svg: ['svg', 'png', 'jpg', 'webp'], gif: ['gif', 'webm'], video: ['webm', 'gif'] };
 const LABEL = { jpg: 'JPG', png: 'PNG', webp: 'WebP', gif: 'GIF', svg: 'SVG', webm: 'WebM' };
 const MAX_JOBS = 3;
+const THUMB = 176; // px, 2× the largest thumb box
 
 const global = { format: 'keep', mode: 'quality', quality: 75, targetKB: 200, lossless: false, colors: 256 };
 const items = [];
 let seq = 0;
 
 /* ---------- helpers ---------- */
+const ic = (name, cls = '') => `<svg class="i ${cls}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 function fmtBytes(n) {
   if (n < 1024) return `${n} B`;
   if (n < 1024 ** 2) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`;
@@ -32,14 +34,21 @@ function nativeOf(f, kind) {
 const eff = it => it.settings ?? global;
 const outOf = (it, s = eff(it)) => (s.format !== 'keep' && OUTS[it.kind].includes(s.format) ? s.format : it.native);
 const baseName = n => n.replace(/\.[^.]+$/, '');
+const pctText = (a, b) => `${b <= a ? '−' : '+'}${Math.abs(Math.round((1 - b / a) * 100))}%`;
+
+/* ---------- toast + screen reader ---------- */
+const toastEl = $('#toast'), toastAct = $('.toast-act', toastEl);
 let toastTimer;
-function status(msg) {
-  const el = $('#status');
-  el.textContent = msg;
-  el.hidden = !msg;
+function toast(msg, action, ms = 4000) {
   clearTimeout(toastTimer);
-  if (msg && !msg.endsWith('…')) toastTimer = setTimeout(() => (el.hidden = true), 4000);
+  toastEl.hidden = !msg;
+  $('span', toastEl).textContent = msg;
+  toastAct.hidden = !action;
+  if (action) { $('b', toastAct).textContent = action.label; toastAct.onclick = () => { toastEl.hidden = true; action.fn(); }; }
+  if (msg && !msg.endsWith('…')) toastTimer = setTimeout(() => { toastEl.hidden = true; action?.expire?.(); }, ms);
 }
+const status = msg => toast(msg);
+const announce = msg => { $('#sr').textContent = ''; setTimeout(() => ($('#sr').textContent = msg), 50); };
 
 /* ---------- controls (shared by global bar and per-file panels) ---------- */
 function buildControls(root, kind, native) {
@@ -48,8 +57,8 @@ function buildControls(root, kind, native) {
     : `<option value="keep">Keep format</option>` + ['jpg', 'png', 'webp', 'gif', 'webm'].map(f => `<option value="${f}">Convert to ${LABEL[f]}</option>`).join('');
   root.innerHTML = `
     <label class="field"><span class="lbl">Output</span><select data-k="format">${formats}</select></label>
-    <div class="field"><span class="lbl">Mode</span>
-      <div class="seg" role="radiogroup" aria-label="Compression mode">
+    <div class="field"><span class="lbl" id="m${++seq}">Mode</span>
+      <div class="seg" role="radiogroup" aria-labelledby="m${seq}">
         <button type="button" role="radio" data-mode="quality">Quality</button>
         <button type="button" role="radio" data-mode="target">Target size</button>
       </div></div>
@@ -68,7 +77,11 @@ function syncControls(root, s, out, native) {
     if (el.type === 'checkbox') el.checked = v; else if (document.activeElement !== el) el.value = v;
   }
   root.querySelector('[data-o="quality"]').textContent = s.quality;
-  for (const b of root.querySelectorAll('[data-mode]')) b.setAttribute('aria-checked', b.dataset.mode === s.mode);
+  for (const b of root.querySelectorAll('[data-mode]')) {
+    const on = b.dataset.mode === s.mode;
+    b.setAttribute('aria-checked', on);
+    b.tabIndex = on ? 0 : -1; // roving tabindex: one stop for the radiogroup
+  }
   root.dataset.mode = s.lossless && (out === 'png' || out === 'webp') ? 'lossless' : s.mode;
   if (out) root.dataset.out = out;
 }
@@ -84,6 +97,14 @@ function wireControls(root, get, set) {
   root.addEventListener('click', e => {
     const m = e.target.closest('button[data-mode]')?.dataset.mode;
     if (m) set({ ...get(), mode: m });
+  });
+  root.addEventListener('keydown', e => {
+    const b = e.target.closest('button[data-mode]');
+    if (!b || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+    e.preventDefault();
+    const next = b.dataset.mode === 'quality' ? 'target' : 'quality';
+    set({ ...get(), mode: next });
+    root.querySelector(`[data-mode="${next}"]`).focus();
   });
 }
 
@@ -102,6 +123,7 @@ $('#apply-all').onclick = () => items.forEach(it => { it.settings = null; schedu
 
 /* ---------- adding files ---------- */
 function addFiles(files) {
+  finalizeClear();
   const skipped = [];
   for (const file of files) {
     const kind = kindOf(file);
@@ -112,8 +134,9 @@ function addFiles(files) {
     $('#list').append(it.el);
     schedule(it);
   }
-  if (skipped.length) status(`Skipped (unsupported): ${skipped.join(', ')}`);
+  if (skipped.length) toast(`Skipped, not a supported format: ${skipped.join(', ')}`, null, 6000);
   document.body.classList.toggle('has-files', items.length > 0);
+  totals();
 }
 
 const drop = $('#drop'), picker = $('#picker');
@@ -126,49 +149,70 @@ addEventListener('drop', e => { e.preventDefault(); document.body.classList.remo
 addEventListener('paste', e => { const f = [...e.clipboardData.files]; if (f.length) addFiles(f); });
 
 /* ---------- card ---------- */
-function media(url, kindOrExt, cls = '') {
+function media(url, kindOrExt, cls = '', opts = '') {
   return kindOrExt === 'video' || kindOrExt === 'webm'
-    ? `<video class="${cls}" src="${url}" muted loop autoplay playsinline></video>`
+    ? `<video class="${cls}" src="${url}" muted playsinline ${opts}></video>`
     : `<img class="${cls}" src="${url}" alt="" decoding="async">`;
+}
+
+// Small bitmap thumbnail so a batch of 12 MP photos doesn't keep every full image decoded on screen.
+async function makeThumb(it) {
+  const box = $('.thumb', it.el);
+  if (it.kind === 'video') { box.innerHTML = media(`${it.url}#t=0.1`, 'video', '', 'preload="metadata"'); return; }
+  if (it.kind !== 'raster') { box.innerHTML = `<img src="${it.url}" alt="" decoding="async" loading="lazy">`; return; }
+  try {
+    const bmp = await createImageBitmap(it.file);
+    const k = Math.min(1, THUMB / Math.max(bmp.width, bmp.height));
+    const c = Object.assign(document.createElement('canvas'), { width: Math.max(1, Math.round(bmp.width * k)), height: Math.max(1, Math.round(bmp.height * k)) });
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    bmp.close();
+    const blob = await new Promise(r => c.toBlob(r, 'image/webp', 0.8));
+    it.thumbUrl = URL.createObjectURL(blob);
+    box.innerHTML = `<img src="${it.thumbUrl}" alt="" decoding="async">`;
+  } catch { box.innerHTML = `<img src="${it.url}" alt="" decoding="async" loading="lazy">`; }
 }
 
 function makeCard(it) {
   const el = document.createElement('article');
   el.className = 'card';
+  el.setAttribute('aria-label', it.file.name);
+  const name = esc(it.file.name);
   el.innerHTML = `
-    <div class="thumb checker">${media(it.url, it.kind)}</div>
+    <div class="thumb checker"></div>
     <div class="meta">
-      <div class="name" title="${it.file.name.replace(/"/g, '&quot;')}"></div>
-      <div class="sizes"><span class="orig">${fmtBytes(it.file.size)}</span><span class="arrow" aria-hidden="true">→</span><span class="new">…</span><span class="pct"></span></div>
-      <div class="info"></div>
-      <div class="actions">
-        <button type="button" class="btn ghost" data-a="tune" aria-expanded="false">Tune</button>
-        <button type="button" class="btn ghost" data-a="compare" disabled>Compare</button>
-        <a class="btn" data-a="dl" aria-disabled="true">Download</a>
-        <button type="button" class="btn icon" data-a="remove" aria-label="Remove ${it.file.name.replace(/"/g, '&quot;')}">✕</button>
-      </div>
+      <div class="name" title="${name}">${name}</div>
+      <div class="sizes"><span class="orig">${fmtBytes(it.file.size)}</span>${ic('arrow')}<span class="new">…</span><span class="pct"></span></div>
+      <div class="info">${ic('dots', 'st')}<span></span></div>
+    </div>
+    <button type="button" class="btn icon remove" data-a="remove" aria-label="Remove ${name}">${ic('x')}</button>
+    <div class="actions">
+      <button type="button" class="btn ghost" data-a="tune" aria-expanded="false">${ic('tune')}Tune</button>
+      <button type="button" class="btn ghost" data-a="compare" disabled>${ic('compare')}Compare</button>
+      <a class="btn dl" data-a="dl" aria-disabled="true">${ic('download')}Download</a>
     </div>
     <div class="tune" hidden>
       <div class="controls"></div>
       <div class="tune-foot"><span class="custom-tag">Custom settings for this file</span><button type="button" class="link" data-a="reset">Use global settings</button></div>
     </div>
     <div class="bar"><i></i></div>`;
-  $('.name', el).textContent = it.file.name;
+  it.el = el;
+  makeThumb(it);
   const ctl = $('.controls', el);
   buildControls(ctl, it.kind, it.native);
   wireControls(ctl, () => eff(it), (s, slow) => {
     it.settings = s;
+    it.announce = true;
     renderCard(it);
     clearTimeout(it.deb);
     it.deb = setTimeout(() => schedule(it), slow ? 350 : 0);
   });
   el.addEventListener('click', e => {
-    const a = e.target.closest('[data-a]')?.dataset.a;
+    const btn = e.target.closest('[data-a]'), a = btn?.dataset.a;
     if (a === 'tune') {
       const t = $('.tune', el);
       t.hidden = !t.hidden;
-      e.target.setAttribute('aria-expanded', !t.hidden);
-    } else if (a === 'reset') { it.settings = null; schedule(it); }
+      btn.setAttribute('aria-expanded', !t.hidden);
+    } else if (a === 'reset') { it.settings = null; it.announce = true; schedule(it); }
     else if (a === 'compare') openCompare(it);
     else if (a === 'remove') remove(it);
   });
@@ -178,41 +222,54 @@ function makeCard(it) {
 function renderCard(it) {
   const el = it.el, r = it.result, s = eff(it), out = outOf(it);
   el.dataset.state = it.state;
+  el.setAttribute('aria-busy', it.state === 'working' || it.state === 'queued');
   el.classList.toggle('custom', !!it.settings);
   syncControls($('.controls', el), s, out, it.native);
-  const nw = $('.new', el), pct = $('.pct', el), info = $('.info', el), dl = $('[data-a="dl"]', el);
+  const nw = $('.new', el), pct = $('.pct', el), info = $('.info', el), txt = $('.info span', el), st = $('.info use', el), dl = $('[data-a="dl"]', el);
   $('[data-a="compare"]', el).disabled = !r;
+  info.classList.remove('warn');
   if (it.state === 'error') {
-    nw.textContent = 'Failed'; pct.textContent = ''; info.textContent = it.error;
+    nw.textContent = 'Failed'; pct.textContent = ''; pct.className = 'pct'; txt.textContent = it.error; st.setAttribute('href', '#i-alert');
   } else if (r) {
     const save = 1 - r.blob.size / it.file.size;
     nw.textContent = fmtBytes(r.blob.size);
-    pct.textContent = `${save >= 0 ? '−' : '+'}${Math.abs(Math.round(save * 100))}%`;
+    pct.textContent = pctText(it.file.size, r.blob.size);
     pct.className = 'pct ' + (save > 0.005 ? 'good' : 'bad');
-    info.textContent = [
+    txt.textContent = [
       it.native === r.ext ? LABEL[r.ext] : `${LABEL[it.native]} → ${LABEL[r.ext]}`,
       r.kept ? 'already optimal, original kept' : r.note ?? (r.q != null ? `quality ${r.q}` : ''),
       r.dims, r.missed ? `can't reach ${s.targetKB} KB, smallest shown` : '',
     ].filter(Boolean).join(' · ');
     info.classList.toggle('warn', !!r.missed);
+    st.setAttribute('href', r.missed ? '#i-alert' : '#i-check');
     dl.href = r.url;
     dl.download = `${baseName(it.file.name)}.${r.ext}`;
     dl.removeAttribute('aria-disabled');
+    dl.setAttribute('aria-label', `Download ${dl.download}, ${fmtBytes(r.blob.size)}`);
   } else {
     nw.textContent = '…';
   }
-  if (it.state === 'working' || it.state === 'queued') info.textContent = it.state === 'working' ? 'Compressing…' : 'Waiting…';
+  if (it.state === 'working' || it.state === 'queued') {
+    txt.textContent = it.state === 'working' ? 'Compressing…' : 'Waiting…';
+    st.setAttribute('href', '#i-dots');
+  }
+}
+
+function revoke(it) {
+  URL.revokeObjectURL(it.url);
+  if (it.thumbUrl) URL.revokeObjectURL(it.thumbUrl);
+  if (it.result) URL.revokeObjectURL(it.result.url);
 }
 
 function remove(it) {
   items.splice(items.indexOf(it), 1);
   it.ver = -1; // drop any in-flight result
   queue.delete(it);
-  URL.revokeObjectURL(it.url);
-  if (it.result) URL.revokeObjectURL(it.result.url);
+  revoke(it);
   it.el.remove();
   document.body.classList.toggle('has-files', items.length > 0);
   totals();
+  (items.length ? $('#add-more') : drop).focus();
 }
 
 /* ---------- queue ---------- */
@@ -255,12 +312,15 @@ async function process(it) {
     r.url = URL.createObjectURL(r.blob);
     it.result = r;
     it.state = 'done';
+    if (it.announce) announce(`${it.file.name}: ${fmtBytes(r.blob.size)}, ${pctText(f.size, r.blob.size)}${r.missed ? ', target not reached' : ''}`);
   } catch (e) {
     if (ver !== it.ver) return;
     console.error(e);
     it.state = 'error';
     it.error = String(e?.message ?? e).slice(0, 200);
+    if (it.announce) announce(`${it.file.name} failed: ${it.error}`);
   }
+  it.announce = false;
   renderCard(it);
   totals();
 }
@@ -269,15 +329,16 @@ function totals() {
   const done = items.filter(it => it.result && it.state === 'done');
   const a = done.reduce((n, it) => n + it.file.size, 0), b = done.reduce((n, it) => n + it.result.blob.size, 0);
   $('#totals').innerHTML = done.length
-    ? `<b>${done.length}</b>/${items.length} done · ${fmtBytes(a)} → <b>${fmtBytes(b)}</b> <span class="pct ${b < a ? 'good' : 'bad'}">${b < a ? '−' : '+'}${Math.abs(Math.round((1 - b / a) * 100))}%</span>`
+    ? `<b>${done.length}</b>/${items.length} done · ${fmtBytes(a)} → <b>${fmtBytes(b)}</b> <span class="pct ${b < a ? 'good' : 'bad'}">${pctText(a, b)}</span>`
     : items.length ? 'Compressing…' : '';
   $('#dl-all').disabled = !done.length;
 }
 
-/* ---------- download all ---------- */
+/* ---------- download all / clear ---------- */
 $('#dl-all').onclick = async () => {
   const done = items.filter(it => it.result && it.state === 'done');
   if (done.length === 1) return $('[data-a="dl"]', done[0].el).click();
+  const { zipSync } = await import('./vendor/fflate.js');
   const files = {}, used = new Set();
   for (const it of done) {
     let name = `${baseName(it.file.name)}.${it.result.ext}`, n = 1;
@@ -289,7 +350,30 @@ $('#dl-all').onclick = async () => {
   Object.assign(document.createElement('a'), { href: url, download: 'squish.zip' }).click();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 };
-$('#clear').onclick = () => [...items].forEach(remove);
+
+let cleared = null;
+function finalizeClear() { if (cleared) { cleared.forEach(revoke); cleared = null; } }
+$('#clear').onclick = () => {
+  finalizeClear();
+  cleared = items.splice(0);
+  for (const it of cleared) { queue.delete(it); it.ver++; it.el.remove(); } // ver++ discards in-flight results
+  document.body.classList.remove('has-files');
+  totals();
+  drop.focus();
+  const n = cleared.length;
+  toast(`Cleared ${n} file${n === 1 ? '' : 's'}`, {
+    label: 'Undo',
+    expire: finalizeClear,
+    fn: () => {
+      const back = cleared;
+      cleared = null;
+      for (const it of back) { items.push(it); $('#list').append(it.el); if (it.state !== 'done' && it.state !== 'error') schedule(it); }
+      document.body.classList.toggle('has-files', items.length > 0);
+      totals();
+      $('#dl-all').focus();
+    },
+  }, 8000);
+};
 
 /* ---------- compare ---------- */
 const dlg = $('#compare');
@@ -297,23 +381,27 @@ function openCompare(it) {
   const r = it.result, ext = r.ext;
   const video = it.kind === 'video' || ext === 'webm';
   $('#cmp-title').textContent = it.file.name;
-  $('#cmp-sizes').textContent = `${fmtBytes(it.file.size)} → ${fmtBytes(r.blob.size)}`;
+  $('#cmp-sizes').textContent = `${fmtBytes(it.file.size)} → ${fmtBytes(r.blob.size)} (${pctText(it.file.size, r.blob.size)})`;
   const stage = $('#cmp-stage');
   stage.className = 'stage checker ' + (video ? 'side' : 'slide');
   stage.innerHTML = video
-    ? `<figure>${media(it.url, it.kind)}<figcaption>Original</figcaption></figure><figure>${media(r.url, ext)}<figcaption>Compressed</figcaption></figure>`
+    ? `<figure>${media(it.url, it.kind, '', 'controls loop autoplay')}<figcaption>Original</figcaption></figure><figure>${media(r.url, ext, '', 'controls loop autoplay')}<figcaption>Compressed</figcaption></figure>`
     : `<div class="pair">${media(it.url, 'img', 'before')}${media(r.url, 'img', 'after')}<div class="handle"></div>
        <span class="ptag l">Original</span><span class="ptag r">Compressed</span></div>
-       <input type="range" class="split" min="0" max="100" value="50" aria-label="Before / after split">`;
+       <input type="range" class="split" min="0" max="100" value="50" aria-label="Before and after split">`;
   if (!video) {
     const pair = $('.pair', stage), split = $('.split', stage);
-    const set = v => pair.style.setProperty('--x', v + '%');
+    const set = v => { pair.style.setProperty('--x', v + '%'); split.value = v; };
+    const at = e => { const b = pair.getBoundingClientRect(); set(Math.max(0, Math.min(100, (e.clientX - b.left) / b.width * 100))); };
+    let drag = false;
     set(50);
     split.oninput = () => set(split.value);
-    pair.onpointermove = e => { if (e.buttons || e.pointerType === 'mouse') { const b = pair.getBoundingClientRect(); const v = Math.max(0, Math.min(100, (e.clientX - b.left) / b.width * 100)); split.value = v; set(v); } };
+    // Touch in "actual pixels" pans the image; the range below still moves the split.
+    pair.onpointerdown = e => { if (e.pointerType !== 'mouse' && stage.classList.contains('actual')) return; drag = true; pair.setPointerCapture(e.pointerId); at(e); };
+    pair.onpointermove = e => { if (drag || e.pointerType === 'mouse') at(e); };
+    pair.onpointerup = pair.onpointercancel = pair.onlostpointercapture = () => { drag = false; };
   }
   $('#cmp-zoom').checked = false;
-  stage.classList.remove('actual');
   dlg.showModal();
 }
 $('#cmp-zoom').onchange = e => $('#cmp-stage').classList.toggle('actual', e.target.checked);

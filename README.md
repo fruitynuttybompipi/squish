@@ -26,3 +26,5 @@ GitHub Pages: Settings → Pages → Deploy from branch → `main` / root. No bu
 and `jsquash/oxipng/optimise.js`, so it runs without a bundler.
 
 `imagequant` is GPL-3.0, so this repo should stay public/open source.
+
+Fonts (Bricolage Grotesque, JetBrains Mono) are self-hosted in `fonts/` under the SIL Open Font License.

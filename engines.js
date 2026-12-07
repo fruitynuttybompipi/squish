@@ -1,10 +1,16 @@
 // Main-thread engines: GIF (gifsicle), SVG (SVGO), video (ffmpeg.wasm), plus the raster worker pool.
-import gifsicle from './vendor/gifsicle.min.js';
-import { optimize } from './vendor/svgo.browser.js';
-import { FFmpeg } from './vendor/ffmpeg/index.js';
+// Codecs load on first use, so the page renders before ~1 MB of SVGO/gifsicle is parsed.
 import { searchTarget } from './search.js';
 
 const abs = p => new URL(p, import.meta.url).href;
+const MB = 1024 * 1024;
+// shortcut: fixed caps for wasm memory (ffmpeg.wasm tops out ~2 GB), raise if real files need it.
+export const LIMIT = { video: 300 * MB, gif: 150 * MB };
+function guard(blob, max, what) {
+  if (blob.size > max) throw new Error(`Too big for in-browser ${what} (max ${max / MB} MB). Try a shorter or smaller file.`);
+}
+const friendly = e => /memory|RangeError|OOM|abort/i.test(String(e?.message ?? e))
+  ? new Error('Ran out of browser memory. Try a smaller file, or fewer at once.') : e;
 
 /* ---------- raster (worker pool) ---------- */
 const POOL = Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 2) - 1));
@@ -40,7 +46,10 @@ function pumpRaster() {
 export async function raster(blob, out, s) {
   const job = { id: ++jobId, buf: await blob.arrayBuffer(), type: blob.type, out, mode: s.mode, quality: s.quality, target: s.targetKB * 1024, lossless: s.lossless };
   const res = await new Promise(resolve => { rasterQueue.push({ job, resolve }); pumpRaster(); });
-  if (res.error) throw new Error(res.error);
+  if (res.error) {
+    console.error(res.error);
+    throw /decod|InvalidState|source image/i.test(res.error) ? new Error("Couldn't read this image. It may be damaged or use an unusual variant.") : friendly(new Error(res.error));
+  }
   const lossless = s.lossless && (out === 'png' || out === 'webp');
   return { blob: new Blob([res.buf], { type: MIME[out] }), q: res.q, missed: !lossless && res.missed, dims: `${res.w}×${res.h}`, note: lossless ? 'lossless' : undefined };
 }
@@ -51,6 +60,7 @@ export const MIME = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', g
 const precisionOf = q => Math.round(q / 25); // 0..4 decimal places
 
 export async function svg(blob, s) {
+  const { optimize } = await import('./vendor/svgo.browser.js');
   const text = await blob.text();
   const enc = q => new Blob([optimize(text, { multipass: true, floatPrecision: precisionOf(q), plugins: ['preset-default'] }).data], { type: MIME.svg });
   if (s.mode === 'target') {
@@ -83,6 +93,8 @@ export async function svgToPng(blob) {
 const lossyOf = q => Math.round((100 - q) * 2); // gifsicle --lossy 0..200, like ezgif
 
 export async function gif(blob, s) {
+  guard(blob, LIMIT.gif, 'GIF compression');
+  const gifsicle = (await import('./vendor/gifsicle.min.js')).default;
   const enc = async (q, _fast, colors = +s.colors) => {
     const out = await gifsicle.run({ input: [{ file: blob, name: 'in.gif' }], command: [`-O3 --lossy=${lossyOf(q)} ${colors < 256 ? `--colors ${colors}` : ''} in.gif -o /out/out.gif`] });
     if (!out?.[0]) throw new Error('gifsicle could not read this GIF');
@@ -105,11 +117,12 @@ export async function gif(blob, s) {
 
 /* ---------- video (ffmpeg.wasm, one instance, jobs run one at a time) ---------- */
 let ffP, lock = Promise.resolve();
-const serial = fn => { const p = lock.then(fn); lock = p.catch(() => {}); return p; };
+const serial = fn => { const p = lock.then(fn).catch(e => { throw friendly(e); }); lock = p.catch(() => {}); return p; };
 
 function getFF(status) {
   return ffP ??= (async () => {
     status('Loading video engine (31 MB, first time only)…');
+    const { FFmpeg } = await import('./vendor/ffmpeg/index.js');
     const ff = new FFmpeg();
     await ff.load({ coreURL: abs('./vendor/ffmpeg-core/ffmpeg-core.js'), wasmURL: abs('./vendor/ffmpeg-core/ffmpeg-core.wasm') });
     status('');
@@ -136,6 +149,7 @@ const crfOf = q => Math.round(63 - q * 0.55); // VP8 crf: q100→8, q75→22, q0
 
 // GIF or video in → WebM (VP8) out.
 export function toWebm(blob, s, isGif, status) {
+  guard(blob, LIMIT.video, 'video');
   return serial(async () => {
     const ff = await getFF(status);
     const inName = isGif ? 'in.gif' : 'in.webm';
@@ -173,6 +187,7 @@ export function toWebm(blob, s, isGif, status) {
 
 // Video in → GIF out: ffmpeg makes a palette GIF at 15 fps, then gifsicle compresses it.
 export async function videoToGif(blob, s, status) {
+  guard(blob, LIMIT.video, 'video');
   const raw = await serial(async () => {
     const ff = await getFF(status);
     await ff.writeFile('in.vid', new Uint8Array(await blob.arrayBuffer()));
