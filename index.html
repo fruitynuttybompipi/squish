@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Squish — compress images, GIFs & video in your browser</title>
+<meta name="description" content="Compress JPG, PNG, WebP, GIF, SVG and WebM in batch without changing resolution. Runs fully in your browser.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='3' y='9' width='26' height='14' rx='7' fill='%23FF5B2E'/></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header class="top">
+  <h1 class="logo"><span class="blob" aria-hidden="true"></span>squish</h1>
+  <p class="tag">Make JPG, PNG, WebP, GIF, SVG &amp; WebM smaller in batch. Resolution stays the same. Your files never leave this device.</p>
+</header>
+
+<main>
+  <section id="drop" class="drop" tabindex="0" role="button" aria-label="Add files: drop, paste or click to choose">
+    <div class="drop-art" aria-hidden="true"><i></i><i></i><i></i></div>
+    <p class="drop-h">Drop files here</p>
+    <p class="drop-s">or click to choose · paste works too</p>
+    <p class="drop-f">JPG · PNG · WebP · GIF · SVG · WebM</p>
+  </section>
+  <input id="picker" type="file" multiple hidden accept=".jpg,.jpeg,.png,.webp,.gif,.svg,.webm,image/jpeg,image/png,image/webp,image/gif,image/svg+xml,video/webm">
+
+  <section class="panel" aria-label="Settings for all files">
+    <div class="panel-head">
+      <h2>All files</h2>
+      <p class="hint">Changes apply to every file except ones you've tuned yourself.</p>
+      <button type="button" id="apply-all" class="link">Reset tuned files to these</button>
+    </div>
+    <div id="global-controls" class="controls"></div>
+  </section>
+
+  <div class="listbar">
+    <p id="totals" aria-live="polite"></p>
+    <div class="listbar-actions">
+      <button type="button" id="add-more" class="btn ghost">+ Add files</button>
+      <button type="button" id="clear" class="btn ghost">Clear all</button>
+      <button type="button" id="dl-all" class="btn primary" disabled>Download all</button>
+    </div>
+  </div>
+  <div id="list" class="list"></div>
+</main>
+
+<footer class="foot">Built with MozJPEG, libwebp, libimagequant, oxipng, gifsicle, SVGO &amp; ffmpeg.wasm. No uploads, no storage.</footer>
+
+<div id="status" class="toast" role="status" hidden></div>
+<div class="dropveil" aria-hidden="true"><p>Let go to add</p></div>
+
+<dialog id="compare" aria-labelledby="cmp-title">
+  <div class="cmp-head">
+    <div><h2 id="cmp-title"></h2><p id="cmp-sizes" class="mono"></p></div>
+    <label class="chk"><input type="checkbox" id="cmp-zoom"><span>Actual pixels</span></label>
+    <button type="button" id="cmp-close" class="btn icon" aria-label="Close">✕</button>
+  </div>
+  <div id="cmp-stage" class="stage"></div>
+</dialog>
+</body>
+</html>
