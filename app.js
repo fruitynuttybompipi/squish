@@ -6,7 +6,7 @@ const LABEL = { jpg: 'JPG', png: 'PNG', webp: 'WebP', gif: 'GIF', svg: 'SVG', we
 const MAX_JOBS = 3;
 const THUMB = 176; // px, 2× the largest thumb box
 
-const global = { format: 'keep', mode: 'quality', quality: 75, targetKB: 200, lossless: false, colors: 256 };
+const global = { format: 'keep', mode: 'quality', quality: 75, targetKB: 60, lossless: false, colors: 256 };
 const items = [];
 let seq = 0;
 
